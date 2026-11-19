@@ -105,7 +105,7 @@ let tt; function toast(m, ms = 2600) { const t = $('#toast'); t.textContent = m;
 const blankMeta = () => ({ stmts: [], dismissed: [], tax: {}, houseAdded: true, notes: '', categories: DEFAULT_CATS.map(([name, icon, color]) => ({ name, icon, color, budget: 0 })), incCats: DEFAULT_INC.map(([name, icon, color, counts]) => ({ name, icon, color, ...(counts ? { counts } : {}) })), people: ['Me'], rules: [], lastPerson: 'Me', name: '' });
 let S = { ...blankMeta(), expenses: [], trips: [] };
 let TE = {};                       // tripId -> [expenses]
-let user = null, fb = null, cloud = false, authKnown = false, pending = 0;
+let user = null, fb = null, cloud = false, authKnown = false, pending = 0, expReady = false;
 let unsubs = [], tripUnsubs = {}, migrated = false;
 let taxRange = null, month = mk(today()), view = 'add', curTrip = null, tripTab = 'exp', noteLink = null;
 let selCat = 'Food', selInc = 'Salary', selType = 'out', selMode = 'UPI', edit = null; // edit = {id, trip}
@@ -280,8 +280,8 @@ async function initFirebase() {
 function stopCloud() { unsubs.forEach(u => u()); unsubs = []; Object.values(tripUnsubs).forEach(u => u()); tripUnsubs = {}; }
 function onUser(u) {
   stopCloud(); user = u; migrated = false; authKnown = true;
-  if (u) { cloud = true; S = { ...blankMeta(), people: [myName()], lastPerson: myName(), expenses: [], trips: [] }; TE = {}; startCloud(); }
-  else { cloud = false; useLocal(); }
+  if (u) { cloud = true; expReady = false; S = { ...blankMeta(), people: [myName()], lastPerson: myName(), expenses: [], trips: [] }; TE = {}; startCloud(); }
+  else { cloud = false; expReady = true; useLocal(); }
   handleJoin();
   schedule();
 }
@@ -296,7 +296,7 @@ function startCloud() {
     else if (!s.metadata.fromCache) { const L = loadLocal(); const m = L ? metaOf(L) : { ...blankMeta(), people: [myName()], lastPerson: myName() }; m.name = myName(); Object.assign(S, m); track(F.setDoc(metaRef, m)); migrateLocal(true); }
     schedule();
   }, e => { if (!denied(e)) fail(e); }));
-  unsubs.push(F.onSnapshot(F.collection(db, 'users', me, 'expenses'), qs => { S.expenses = qs.docs.map(d => normalizeE(d)); schedule(); }, e => { if (!/permission/.test(e.code || '')) fail(e); }));
+  unsubs.push(F.onSnapshot(F.collection(db, 'users', me, 'expenses'), qs => { S.expenses = qs.docs.map(d => normalizeE(d)); expReady = true; schedule(); }, e => { if (!/permission/.test(e.code || '')) fail(e); }));
   unsubs.push(F.onSnapshot(F.query(F.collection(db, 'trips'), F.where('memberUids', 'array-contains', me)), qs => {
     S.trips = qs.docs.map(d => ({ ...d.data(), id: d.id, members: d.data().members || [] }));
     const ids = new Set(S.trips.map(t => t.id));
@@ -374,6 +374,21 @@ function render() {
   renderSelBar();
   try { renderDrive(); driveAuto(); } catch (e) {}
   ({ add: renderAdd, list: renderList, trips: renderTrips, stats: renderStats, port: renderPort, settings: renderSettings })[view]();
+  publishSummary();
+}
+// Small summary of the current month for Command Centre (same site, read from localStorage on this device).
+function publishSummary() {
+  try {
+    if (cloud && !expReady) return;
+    const k = mk(today()), all = spendIn(k), ex = all.filter(e => !isInvest(e)), incs = incomeIn(k);
+    const refunds = sum(incs.filter(isRefund)), byCat = {};
+    ex.forEach(e => { byCat[e.cat] = (byCat[e.cat] || 0) + e.amount; });
+    const top = Object.entries(byCat).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 4)
+      .map(([n, v]) => { const c = cat(n); return { name: n, icon: c.icon, color: c.color, amount: r2(v) }; });
+    localStorage.setItem('trickle_summary', JSON.stringify({ v: 1, month: k, spent: r2(sum(ex) - refunds), income: r2(sum(incs.filter(e => !isRefund(e)))),
+      invested: r2(sum(all.filter(isInvest))), budget: r2(S.categories.reduce((t, c) => t + (+c.budget || 0), 0)), prev: r2(sum(spendNI(shiftMonth(k, -1)))),
+      count: ex.length, top, at: Date.now() }));
+  } catch (e) {}
 }
 window.addEventListener('online', schedule); window.addEventListener('offline', schedule);
 
