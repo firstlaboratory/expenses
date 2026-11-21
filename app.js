@@ -17,6 +17,8 @@ const INSTR_OTHER = { name: 'Other investments', icon: '📈', color: '#26a69a' 
 const instrOf = e => (INSTR.find(i => i.re.test(e.note) || i.re.test(e.cat)) || INSTR_OTHER).name;
 const OWE_OUT = 'Paid for friend', OWE_IN = 'Friend paid back';   // money fronted for friends: not my spend / income
 const isFriend = e => e.cat === OWE_OUT || e.cat === OWE_IN;
+// How an entry changes what a friend owes me, before paybacks: paid for them (+), they paid for me (−), let-go settlements (±)
+const friendDebtDelta = e => e.wo ? (isInc(e) ? e.amount : -e.amount) : e._iOwe ? -e.amount : (isFriend(e) && !isInc(e)) ? e.amount : 0;
 // A split expense counts only my share as spending; each friend's share is treated as "paid for friend".
 const hasSplit = e => !isInc(e) && !e.trip && Array.isArray(e.split) && e.split.length > 0;
 const myShare = e => hasSplit(e) ? r2(e.amount - e.split.reduce((t, s) => t + s.amount, 0)) : e.amount;
@@ -54,15 +56,21 @@ function expand(list, withTrips) {
   });
   // Friend ledger: paybacks settle what the friend owes (oldest first); anything beyond that — or marked
   // "for shared costs" — was their share of spending I logged as mine, so it reduces my spending.
-  const fr = out.filter(e => (isFriend(e) && e.who) || (e.wo && e.who) || e._iOwe).sort((a, b) => a.date.localeCompare(b.date) || (isInc(a) - isInc(b)) || a.ts - b.ts), owed = {};
+  // Paybacks settle what the friend owes at that point. A leftover payback that matches a purchase made for them
+  // within the next 30 days settles that purchase (paid back first, bought after); otherwise it's their share of my spending.
+  const fr = out.filter(e => (isFriend(e) && e.who) || (e.wo && e.who) || e._iOwe).sort((a, b) => a.date.localeCompare(b.date) || (isInc(a) - isInc(b)) || a.ts - b.ts), owed = {}, credit = {};
+  const days = (a, b) => (Date.parse(b) - Date.parse(a)) / 864e5;
   fr.forEach(e => {
-    const w = e.who.toLowerCase();
-    if (e._iOwe) { owed[w] = r2((owed[w] || 0) - e.amount); return; }
-    if (e.wo) { owed[w] = r2((owed[w] || 0) + (isInc(e) ? e.amount : -e.amount)); return; }
-    if (!isInc(e)) { owed[w] = (owed[w] || 0) + e.amount; return; }
-    const settle = e.forShared ? 0 : Math.min(Math.max(owed[w] || 0, 0), e.amount); owed[w] = r2((owed[w] || 0) - settle);
-    const extra = r2(e.amount - settle); if (extra > .004) out.push({ ...e, cat: 'Shared costs repaid', amount: extra, _shared: true });
+    const w = e.who.toLowerCase(), cr = credit[w] || (credit[w] = []);
+    if (isFriend(e) && isInc(e) && !e.wo) {
+      const settle = e.forShared ? 0 : Math.min(Math.max(owed[w] || 0, 0), e.amount); owed[w] = r2((owed[w] || 0) - settle);
+      const left = r2(e.amount - settle); if (left > .004) cr.push({ e, left, ok: !e.forShared }); return;
+    }
+    owed[w] = r2((owed[w] || 0) + friendDebtDelta(e));
+    const dd = friendDebtDelta(e), c = dd > 0 && cr.find(c => c.ok && Math.abs(c.left - dd) < 1 && days(c.e.date, e.date) <= 30);
+    if (c) { const t = Math.min(c.left, Math.max(owed[w], 0)); c.left = r2(c.left - t); owed[w] = r2(owed[w] - t); }
   });
+  Object.values(credit).forEach(cr => cr.forEach(c => { if (c.left > .004) out.push({ ...c.e, cat: 'Shared costs repaid', amount: c.left, _shared: true }); }));
   return out;
 }
 let ownCache = null;
@@ -71,12 +79,12 @@ function friendLedger() {
   const fr = own().filter(e => (isFriend(e) && e.who) || (e.wo && e.who) || e._shared || e._iOwe).sort((a, b) => a.date.localeCompare(b.date) || (isInc(a) - isInc(b)) || a.ts - b.ts), L = {};
   fr.forEach(e => {
     const k = e.who.toLowerCase(), f = L[k] || (L[k] = { name: e.who, paid: 0, back: 0, shared: 0, theyPaid: 0, owed: 0, list: [] });
-    if (e._shared) { f.shared += e.amount; return; }
-    f.list.push(e);
-    if (e.wo) { f.wo = (f.wo || 0) + e.amount; f.owed += isInc(e) ? e.amount : -e.amount; }
-    else if (e._iOwe) { f.theyPaid += e.amount; f.owed -= e.amount; }
-    else if (!isInc(e)) { f.paid += e.amount; f.owed += e.amount; }
-    else { f.back += e.amount; f.owed -= e.forShared ? 0 : Math.min(Math.max(f.owed, 0), e.amount); }
+    if (e._shared) { f.shared += e.amount; f.owed += e.amount; return; }   // the part of a payback that didn't settle a debt
+    f.list.push(e); f.owed += friendDebtDelta(e);
+    if (e.wo) f.wo = (f.wo || 0) + e.amount;
+    else if (e._iOwe) f.theyPaid += e.amount;
+    else if (!isInc(e)) f.paid += e.amount;
+    else { f.back += e.amount; f.owed -= e.amount; }
   });
   Object.values(L).forEach(f => { f.owed = r2(f.owed); });
   return L;
