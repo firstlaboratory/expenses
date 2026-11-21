@@ -54,10 +54,11 @@ function expand(list, withTrips) {
   });
   // Friend ledger: paybacks settle what the friend owes (oldest first); anything beyond that — or marked
   // "for shared costs" — was their share of spending I logged as mine, so it reduces my spending.
-  const fr = out.filter(e => (isFriend(e) && e.who) || e._iOwe).sort((a, b) => a.date.localeCompare(b.date) || (isInc(a) - isInc(b)) || a.ts - b.ts), owed = {};
+  const fr = out.filter(e => (isFriend(e) && e.who) || (e.wo && e.who) || e._iOwe).sort((a, b) => a.date.localeCompare(b.date) || (isInc(a) - isInc(b)) || a.ts - b.ts), owed = {};
   fr.forEach(e => {
     const w = e.who.toLowerCase();
     if (e._iOwe) { owed[w] = r2((owed[w] || 0) - e.amount); return; }
+    if (e.wo) { owed[w] = r2((owed[w] || 0) + (isInc(e) ? e.amount : -e.amount)); return; }
     if (!isInc(e)) { owed[w] = (owed[w] || 0) + e.amount; return; }
     const settle = e.forShared ? 0 : Math.min(Math.max(owed[w] || 0, 0), e.amount); owed[w] = r2((owed[w] || 0) - settle);
     const extra = r2(e.amount - settle); if (extra > .004) out.push({ ...e, cat: 'Shared costs repaid', amount: extra, _shared: true });
@@ -67,12 +68,13 @@ function expand(list, withTrips) {
 let ownCache = null;
 const own = () => ownCache || (ownCache = expand(S.expenses, true));
 function friendLedger() {
-  const fr = own().filter(e => (isFriend(e) && e.who) || e._shared || e._iOwe).sort((a, b) => a.date.localeCompare(b.date) || (isInc(a) - isInc(b)) || a.ts - b.ts), L = {};
+  const fr = own().filter(e => (isFriend(e) && e.who) || (e.wo && e.who) || e._shared || e._iOwe).sort((a, b) => a.date.localeCompare(b.date) || (isInc(a) - isInc(b)) || a.ts - b.ts), L = {};
   fr.forEach(e => {
     const k = e.who.toLowerCase(), f = L[k] || (L[k] = { name: e.who, paid: 0, back: 0, shared: 0, theyPaid: 0, owed: 0, list: [] });
     if (e._shared) { f.shared += e.amount; return; }
     f.list.push(e);
-    if (e._iOwe) { f.theyPaid += e.amount; f.owed -= e.amount; }
+    if (e.wo) { f.wo = (f.wo || 0) + e.amount; f.owed += isInc(e) ? e.amount : -e.amount; }
+    else if (e._iOwe) { f.theyPaid += e.amount; f.owed -= e.amount; }
     else if (!isInc(e)) { f.paid += e.amount; f.owed += e.amount; }
     else { f.back += e.amount; f.owed -= e.forShared ? 0 : Math.min(Math.max(f.owed, 0), e.amount); }
   });
@@ -1149,13 +1151,18 @@ document.addEventListener('click', ev => { if (ev.target.closest('[data-taxref]'
 let openFriend = null;
 function renderFriends() {
   const L = friendLedger(), fs = Object.values(L).filter(f => f.list.length);
-  if (!fs.length) { $('#friendsBox').innerHTML = '<div class="muted">Paid for a friend (e.g. their train ticket) or lent money? In Expenses, select it and tap 🤝 Friend. It won\'t count as your spending, and when they pay you back, mark that credit the same way.</div>'; return; }
+  const noName = S.expenses.filter(e => isFriend(e) && !String(e.who || '').trim());
+  const warn = noName.length ? `<div class="nudge" style="margin:0 0 10px"><span>⚠️ ${noName.length} entr${noName.length > 1 ? 'ies are' : 'y is'} marked “${OWE_OUT}” / “${OWE_IN}” without a friend's name, so ${noName.length > 1 ? "they aren't" : "it isn't"} counted here.</span><button class="small" data-frfix="1">Add names</button></div>` : '';
+  if (!fs.length) { $('#friendsBox').innerHTML = warn + '<div class="muted">Paid for a friend (e.g. their train ticket) or lent money? In Expenses, select it and tap 🤝 Friend. It won\'t count as your spending, and when they pay you back, mark that credit the same way.</div>'; return; }
   fs.sort((a, b) => b.owed - a.owed || b.paid - a.paid);
   const owed = r2(fs.reduce((t, f) => t + Math.max(0, f.owed), 0)), iOwe = r2(fs.reduce((t, f) => t + Math.max(0, -f.owed), 0)), shared = r2(fs.reduce((t, f) => t + f.shared, 0));
-  $('#friendsBox').innerHTML = `<div class="big" style="font-size:24px">${money(owed)}</div><div class="muted">${owed ? 'Friends still owe you' : 'Nobody owes you 🎉'}${iOwe ? ` · <b class="up">you owe ${money(iOwe)}</b>` : ''} · not counted in your spending${shared ? ` · ${money(shared)} paid back for shared costs (reduces your spending)` : ''}</div>
-    ${fs.map(f => `<div class="settle frow" data-fr="${esc(f.name)}"><span>🤝 ${esc(f.name)}<span class="muted"> · ${[f.paid ? 'you paid ' + money(f.paid) : '', f.theyPaid ? 'they paid ' + money(f.theyPaid) + ' for you' : '', f.back ? 'got back ' + money(f.back) : ''].filter(Boolean).join(', ')}${f.shared ? ` (${money(f.shared)} for shared costs)` : ''}</span></span><b class="${f.owed > .5 ? 'up' : f.owed < -.5 ? 'warn' : 'down'}">${f.owed > .5 ? 'owes ' + money(f.owed) : f.owed < -.5 ? 'you owe ' + money(-f.owed) : 'settled ✓'}</b></div>${openFriend === f.name ? `<div>${f.list.sort((x, y) => y.date.localeCompare(x.date)).map(e => itemHTML(e, true)).join('')}</div>` : ''}`).join('')}`;
+  $('#friendsBox').innerHTML = warn + `<div class="big" style="font-size:24px">${money(owed)}</div><div class="muted">${owed ? 'Friends still owe you' : 'Nobody owes you 🎉'}${iOwe ? ` · <b class="up">you owe ${money(iOwe)}</b>` : ''} · not counted in your spending${shared ? ` · ${money(shared)} paid back for shared costs (reduces your spending)` : ''}</div>
+    ${fs.map(f => `<div class="settle frow" data-fr="${esc(f.name)}"><span>🤝 ${esc(f.name)}<span class="muted"> · ${[f.paid ? 'you paid ' + money(f.paid) : '', f.theyPaid ? 'they paid ' + money(f.theyPaid) + ' for you' : '', f.back ? 'got back ' + money(f.back) : '', f.wo ? 'settled off ' + money(f.wo) : ''].filter(Boolean).join(', ')}${f.shared ? ` (${money(f.shared)} for shared costs)` : ''}</span></span><b class="${f.owed > .5 ? 'up' : f.owed < -.5 ? 'warn' : 'down'}">${f.owed > .5 ? 'owes ' + money(f.owed) : f.owed < -.5 ? 'you owe ' + money(-f.owed) : 'settled ✓'}</b></div>${openFriend === f.name ? `<div>${Math.abs(f.owed) > .5 ? `<button class="small" data-settle="${esc(f.name)}" style="margin:8px 0">🤝 Settle up with ${esc(f.name)}</button>` : ''}${f.list.sort((x, y) => y.date.localeCompare(x.date)).map(e => itemHTML(e, true)).join('')}</div>` : ''}`).join('')}`;
 }
-document.addEventListener('click', ev => { const r = ev.target.closest('[data-fr]'); if (r) { openFriend = openFriend === r.dataset.fr ? null : r.dataset.fr; renderFriends(); } });
+document.addEventListener('click', ev => {
+  const st = ev.target.closest('[data-settle]'); if (st) return settleFriend(st.dataset.settle);
+  if (ev.target.closest('[data-frfix]')) return fixFriendNames();
+  const r = ev.target.closest('[data-fr]'); if (r) { openFriend = openFriend === r.dataset.fr ? null : r.dataset.fr; renderFriends(); } });
 function renderInvest(k, inv, income) {
   const Y = isYearKey(k), tot = sum(inv), ever = sum(S.expenses.filter(e => !isInc(e) && isInvest(e)));
   if (!ever) { $('#invSummary').innerHTML = '<div class="muted">Nothing yet. SIPs, mutual funds, stocks, FD/RD, PPF or NPS debits in your statement land here automatically — or add them under 📈 Investments.</div>'; $('#invBody').classList.add('hidden'); return; }
@@ -2045,3 +2052,45 @@ async function readPayslips(files) {
   });
 }
 $('#slipFile').onchange = async e => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) await readPayslips(fs); };
+
+// ---------- Settle up with a friend ----------
+function settleFriend(name) {
+  const f = friendLedger()[name.toLowerCase()]; if (!f) return;
+  const theyOwe = f.owed > 0, bal = r2(Math.abs(f.owed));
+  const cats = theyOwe ? S.categories.filter(c => c.name !== OWE_OUT && !c.counts) : S.incCats.filter(c => c.name !== OWE_IN && !c.counts);
+  const defCat = theyOwe ? (cats.find(c => /gift/i.test(c.name)) || cats.find(c => c.name === 'Other') || cats[0]).name : (cats.find(c => /gift/i.test(c.name)) || cats.find(c => /other/i.test(c.name)) || cats[0]).name;
+  openSheet(`<h3>🤝 Settle up with ${esc(f.name)}</h3>
+    <p class="muted" style="margin-top:2px">${theyOwe ? `${esc(f.name)} owes you <b>${money(bal)}</b>` : `You owe ${esc(f.name)} <b>${money(bal)}</b>`}</p>
+    <div class="seg" id="stHow" style="margin:10px 0"><button data-h="paid" class="on">${theyOwe ? 'They paid me' : 'I paid them'}</button><button data-h="wo">${theyOwe ? "Let it go" : 'They let it go'}</button></div>
+    <label>Amount<input type="number" inputmode="decimal" id="stAmt" value="${bal}"></label>
+    <label>Date<input type="date" id="stDate" value="${today()}"></label>
+    <div id="stPaid"><label>How<select id="stMode">${['Cash', 'UPI', 'Bank', 'Other'].map(m => `<option>${m}</option>`).join('')}</select></label>
+      <p class="muted" style="font-size:13px">Adds a “${theyOwe ? OWE_IN : OWE_OUT}” entry — not counted as ${theyOwe ? 'income' : 'spending'}. Use this for cash or money outside your bank statement; a UPI/bank payment will come in with your next statement, so mark that one instead to avoid counting it twice.</p></div>
+    <div id="stWo" class="hidden"><label>${theyOwe ? 'Count it as my spending under' : 'Count it as my income under'}<select id="stCat">${cats.map(c => `<option ${c.name === defCat ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
+      <p class="muted" style="font-size:13px">${theyOwe ? `Clears what ${esc(f.name)} owes and counts it as money you spent (e.g. a gift).` : `Clears what you owe and counts it as money you received.`}</p></div>
+    <button class="primary" id="stGo">Settle up</button><button style="width:100%;margin-top:8px" id="stNo">Cancel</button>`, ev => {
+    const h = ev.target.closest('#stHow [data-h]');
+    if (h) { $$('#stHow button').forEach(b => b.classList.toggle('on', b === h)); $('#stPaid').classList.toggle('hidden', h.dataset.h !== 'paid'); $('#stWo').classList.toggle('hidden', h.dataset.h !== 'wo'); return; }
+    if (ev.target.id === 'stNo') return closeSheet();
+    if (ev.target.id !== 'stGo') return;
+    const amt = r2(+$('#stAmt').value || 0), date = $('#stDate').value || today(); if (amt <= 0) return toast('Enter an amount');
+    const wo = $('#stHow .on').dataset.h === 'wo';
+    const e = { id: uid(), ts: Date.now(), date, amount: amt, person: 'Me', who: f.name, reviewed: true };
+    if (!wo) Object.assign(e, { cat: theyOwe ? OWE_IN : OWE_OUT, mode: $('#stMode').value, note: `Settled up with ${f.name}` }, theyOwe ? { type: 'in' } : {});
+    else Object.assign(e, { cat: $('#stCat').value, mode: 'Other', note: theyOwe ? `Let go — ${f.name}'s share` : `${f.name} let it go`, wo: true }, theyOwe ? {} : { type: 'in' });
+    putMany([e]); closeSheet(); toast(Math.abs(amt - bal) < .5 ? `Settled up with ${f.name} ✓` : `Recorded ${money(amt)} with ${f.name}`);
+  });
+}
+
+function fixFriendNames() {
+  const L = S.expenses.filter(e => isFriend(e) && !String(e.who || '').trim()).sort((a, b) => b.date.localeCompare(a.date)); if (!L.length) return;
+  openSheet(`<h3>Whose are these?</h3><p class="muted" style="margin-top:2px">Type the friend's name for each. Leave blank to skip.</p>
+    <datalist id="frNames">${friends().map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+    ${L.slice(0, 60).map(e => `<div class="card" style="margin:8px 0;padding:10px"><div class="row"><span>${esc(e.note || e.cat)} <span class="muted">· ${niceDate(e.date)} ${e.date.slice(0, 4)} · ${isInc(e) ? 'got back' : 'you paid'}</span></span><b>${money(e.amount)}</b></div><input list="frNames" data-fx="${e.id}" placeholder="Friend's name" style="margin-top:6px"></div>`).join('')}
+    <button class="primary" id="fxGo">Save</button><button style="width:100%;margin-top:8px" id="fxNo">Cancel</button>`, ev => {
+    if (ev.target.id === 'fxNo') return closeSheet();
+    if (ev.target.id !== 'fxGo') return;
+    const up = $$('#sheet [data-fx]').map(i => [i.dataset.fx, i.value.trim()]).filter(([, n]) => n).map(([id, n]) => ({ ...S.expenses.find(e => e.id === id), who: n }));
+    if (up.length) putMany(up); closeSheet(); toast(up.length ? `Updated ${up.length}` : 'Nothing changed');
+  });
+}
