@@ -496,6 +496,8 @@ function renderNudges() {
   const q = reviewQueue(), mm = missingMonths(), el = $('#nudges'); let h = '';
   if (mm.length) { const x = mm[0]; h += `<div class="nudge"><div><b>📅 ${monthLabel(x.m)} statement not uploaded</b><div class="muted">Upload it so no spending is missed.${mm.length > 1 ? ` Also missing: ${mm.slice(1, 4).map(y => monthLabel(y.m, true)).join(', ')}${mm.length > 4 ? '…' : ''}.` : ''}</div></div><button class="link" data-dismiss="${x.m}">Not needed</button></div>`; }
   if (q.length) h += `<button class="nudge nudge-btn" id="reviewGo"><div><b>📥 ${q.length} entr${q.length > 1 ? 'ies' : 'y'} to review</b><div class="muted">${q.some(e => ATM_RE.test(e.note)) ? 'Cash withdrawals and unsorted spends' : 'Unsorted spends'} — give them a category</div></div><span class="go">Review ›</span></button>`;
+  const bank = S.expenses.filter(e => /^[bi][0-9a-z]{1,9}$/.test(e.id)).reduce((m, e) => e.date > m ? e.date : m, '');
+  if (bank) { const d = Math.round((Date.parse(today()) - Date.parse(bank)) / 864e5); h = `<div class="muted" id="bankUpto" style="margin:0 0 8px">🏦 Bank data up to <b>${dateY(bank)}</b>${d > 0 ? ` · ${d} day${d > 1 ? 's' : ''} ago${d >= 7 ? ' — upload a newer statement' : ''}` : ''}</div>` + h; }
   el.innerHTML = h;
 }
 $('#nudges').onclick = ev => {
